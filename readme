@@ -1,0 +1,11 @@
+1. Ligue sensores em A0 até A7.
+2. Ligue motores nos pinos D5, D6, D7, D8, D9 e D10.
+3. Faça GND comum entre tudo.
+4. Carregue o código no Arduino.
+5. Abra o Serial Monitor em 9600 baud.
+6. Calibre os sensores passando sobre linha e fundo.
+7. Use k para linha preta ou w para linha branca.
+8. Comece com velocidade baixa.
+9. Ajuste Kp primeiro.
+10. Ajuste Kd depois.
+11. Só aumente velocidade quando o robô estiver estável.
