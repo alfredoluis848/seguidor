@@ -1,0 +1,343 @@
+/*
+
+  Hardware:
+  - Arduino Nano
+  - Sensor IR 8 canais analógicos
+  - Driver L293D
+  - 2 motores DC
+
+  Objetivo:
+  - Permitir ajuste pelo Serial Monitor.
+*/
+
+const byte NUM_SENSORS = 8;
+
+const byte sensorPins[NUM_SENSORS] = {
+  A0, A1, A2, A3, A4, A5, A6, A7
+};
+
+const int weights[NUM_SENSORS] = {
+  -3500, -2500, -1500, -500, 500, 1500, 2500, 3500
+};
+
+// Motores
+const byte PWM_LEFT  = 5;
+const byte IN1_LEFT  = 7;
+const byte IN2_LEFT  = 8;
+
+const byte PWM_RIGHT = 6;
+const byte IN1_RIGHT = 9;
+const byte IN2_RIGHT = 10;
+
+// Ajustes de sentido dos motores
+bool invertLeftMotor = false;
+bool invertRightMotor = false;
+
+// Modo da linha
+// false = linha preta
+// true  = linha branca
+bool lineIsWhite = false;
+
+
+
+// Controle
+float Kp = 0.025;
+float Kd = 0.000;
+
+int baseSpeed = 70;
+int searchSpeed = 65;
+int maxSpeed = 180;
+
+// Calibração
+int sensorMin[NUM_SENSORS];
+int sensorMax[NUM_SENSORS];
+
+int sensorRaw[NUM_SENSORS];
+int sensorNorm[NUM_SENSORS];
+
+int lastLineError = 0;
+int previousPidError = 0;
+
+bool lineVisible = false;
+
+void setup() {
+  Serial.begin(9600);
+  Serial.setTimeout(30);
+
+  pinMode(PWM_LEFT, OUTPUT);
+  pinMode(IN1_LEFT, OUTPUT);
+  pinMode(IN2_LEFT, OUTPUT);
+
+  pinMode(PWM_RIGHT, OUTPUT);
+  pinMode(IN1_RIGHT, OUTPUT);
+  pinMode(IN2_RIGHT, OUTPUT);
+
+  stopMotors();
+
+  resetCalibration();
+
+  Serial.println("=== SEGUIDOR DE LINHA ===");
+  Serial.println("Coloque o robo sobre a pista.");
+  Serial.println("Durante a calibracao, mova o sensor sobre a linha e o fundo.");
+  Serial.println("Calibrando por 5 segundos...");
+
+  calibrateSensors();
+
+  Serial.println("Calibracao finalizada.");
+  printConfig();
+
+  delay(1000);
+}
+
+void loop() {
+  readSerialCommands();
+
+  int error = readLineError();
+
+  if (!lineVisible) {
+    recoverLine();
+    return;
+  }
+
+  int derivative = error - previousPidError;
+  previousPidError = error;
+
+  float correction = Kp * error + Kd * derivative;
+
+  int leftSpeed  = baseSpeed + correction;
+  int rightSpeed = baseSpeed - correction;
+
+  leftSpeed = constrain(leftSpeed, -maxSpeed, maxSpeed);
+  rightSpeed = constrain(rightSpeed, -maxSpeed, maxSpeed);
+
+  setMotors(leftSpeed, rightSpeed);
+
+  // Impressão reduzida para não travar muito o loop
+  static unsigned long lastPrint = 0;
+  if (millis() - lastPrint > 150) {
+    lastPrint = millis();
+
+    Serial.print("Erro: ");
+    Serial.print(error);
+
+    Serial.print(" | Correcao: ");
+    Serial.print(correction);
+
+    Serial.print(" | L: ");
+    Serial.print(leftSpeed);
+
+    Serial.print(" | R: ");
+    Serial.print(rightSpeed);
+
+    Serial.print(" | Linha: ");
+    Serial.println(lineIsWhite ? "branca" : "preta");
+  }
+}
+
+// SENSORES 
+
+void resetCalibration() {
+  for (byte i = 0; i < NUM_SENSORS; i++) {
+    sensorMin[i] = 1023;
+    sensorMax[i] = 0;
+  }
+}
+
+void calibrateSensors() {
+  resetCalibration();
+
+  unsigned long startTime = millis();
+
+  while (millis() - startTime < 5000) {
+    for (byte i = 0; i < NUM_SENSORS; i++) {
+      int value = analogRead(sensorPins[i]);
+
+      if (value < sensorMin[i]) sensorMin[i] = value;
+      if (value > sensorMax[i]) sensorMax[i] = value;
+    }
+
+    delay(5);
+  }
+}
+
+int readLineError() {
+  long numerator = 0;
+  long denominator = 0;
+
+  for (byte i = 0; i < NUM_SENSORS; i++) {
+    sensorRaw[i] = analogRead(sensorPins[i]);
+
+    int range = sensorMax[i] - sensorMin[i];
+    if (range < 10) range = 10;
+
+    int normalized = map(sensorRaw[i], sensorMin[i], sensorMax[i], 0, 1000);
+    normalized = constrain(normalized, 0, 1000);
+
+    int lineSignal;
+
+    bool rawHighMeansLine = (lineIsWhite == rawHighOnWhite);
+
+    if (rawHighMeansLine) {
+      lineSignal = normalized;
+    } else {
+      lineSignal = 1000 - normalized;
+    }
+
+    sensorNorm[i] = lineSignal;
+
+    numerator += (long)lineSignal * weights[i];
+    denominator += lineSignal;
+  }
+
+  if (denominator < 120) {
+    lineVisible = false;
+    return lastLineError;
+  }
+
+  lineVisible = true;
+
+  int error = numerator / denominator;
+  lastLineError = error;
+
+  return error;
+}
+
+//MOTORES 
+
+void setMotors(int leftSpeed, int rightSpeed) {
+  if (invertLeftMotor) {
+    leftSpeed = -leftSpeed;
+  }
+
+  if (invertRightMotor) {
+    rightSpeed = -rightSpeed;
+  }
+
+  setMotor(PWM_LEFT, IN1_LEFT, IN2_LEFT, leftSpeed);
+  setMotor(PWM_RIGHT, IN1_RIGHT, IN2_RIGHT, rightSpeed);
+}
+
+void setMotor(byte pwmPin, byte in1, byte in2, int speedValue) {
+  speedValue = constrain(speedValue, -255, 255);
+
+  if (speedValue > 0) {
+    digitalWrite(in1, HIGH);
+    digitalWrite(in2, LOW);
+    analogWrite(pwmPin, speedValue);
+  } else if (speedValue < 0) {
+    digitalWrite(in1, LOW);
+    digitalWrite(in2, HIGH);
+    analogWrite(pwmPin, -speedValue);
+  } else {
+    digitalWrite(in1, LOW);
+    digitalWrite(in2, LOW);
+    analogWrite(pwmPin, 0);
+  }
+}
+
+void stopMotors() {
+  setMotors(0, 0);
+}
+
+// RECUPERAÇÃO 
+
+void recoverLine() {
+  if (lastLineError < 0) {
+    // Linha foi vista pela última vez à esquerda
+    setMotors(-searchSpeed, searchSpeed);
+  } else {
+    // Linha foi vista pela última vez à direita
+    setMotors(searchSpeed, -searchSpeed);
+  }
+
+  static unsigned long lastPrint = 0;
+  if (millis() - lastPrint > 300) {
+    lastPrint = millis();
+    Serial.println("Linha perdida. Procurando...");
+  }
+}
+
+// SERIAL 
+
+void readSerialCommands() {
+  if (!Serial.available()) {
+    return;
+  }
+
+  char cmd = Serial.read();
+
+  if (cmd == 'p') {
+    Kp = Serial.parseFloat();
+    Serial.print("Novo Kp: ");
+    Serial.println(Kp, 5);
+  }
+
+  else if (cmd == 'd') {
+    Kd = Serial.parseFloat();
+    Serial.print("Novo Kd: ");
+    Serial.println(Kd, 5);
+  }
+
+  else if (cmd == 'v') {
+    baseSpeed = Serial.parseInt();
+    Serial.print("Nova velocidade base: ");
+    Serial.println(baseSpeed);
+  }
+
+  else if (cmd == 's') {
+    searchSpeed = Serial.parseInt();
+    Serial.print("Nova velocidade de busca: ");
+    Serial.println(searchSpeed);
+  }
+
+  else if (cmd == 'w') {
+    lineIsWhite = true;
+    Serial.println("Modo alterado: linha branca em fundo preto.");
+  }
+
+  else if (cmd == 'k') {
+    lineIsWhite = false;
+    Serial.println("Modo alterado: linha preta em fundo branco.");
+  }
+
+  else if (cmd == 'c') {
+    stopMotors();
+    Serial.println("Recalibrando sensores por 5 segundos...");
+    calibrateSensors();
+    Serial.println("Recalibracao finalizada.");
+  }
+
+  else if (cmd == 'x') {
+    stopMotors();
+    Serial.println("Motores parados.");
+  }
+
+  while (Serial.available()) {
+    Serial.read();
+  }
+
+  printConfig();
+}
+
+void printConfig() {
+  Serial.println("----- CONFIG -----");
+  Serial.print("Kp = ");
+  Serial.println(Kp, 5);
+
+  Serial.print("Kd = ");
+  Serial.println(Kd, 5);
+
+  Serial.print("baseSpeed = ");
+  Serial.println(baseSpeed);
+
+  Serial.print("searchSpeed = ");
+  Serial.println(searchSpeed);
+
+  Serial.print("lineIsWhite = ");
+  Serial.println(lineIsWhite ? "true" : "false");
+
+  Serial.print("rawHighOnWhite = ");
+  Serial.println(rawHighOnWhite ? "true" : "false");
+
+  Serial.println("------------------");
+}
